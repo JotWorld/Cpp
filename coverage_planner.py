@@ -89,17 +89,18 @@ class CoveragePlanner():
             self.current_pos = [res[1][-1][1], res[1][-1][2], res[1][-1][3]]
 
             self.append_trajectory(res[1], "CS")
+            if res[1][-1][6] == PlannerStatus.FOUND:
+                self.state_ = PlannerStatus.FOUND
+                return False
 
             # Update the current coverage_grid
             self.coverage_grid = res[2]
 
             # Check if path was successfully found. If not, try to find the closest unvisited position
-            if res[0]:
-                self.state_ = PlannerStatus.FOUND
-                self.current_trajectory[-1][6] = PlannerStatus.FOUND
-            else:
-                self.state_ = PlannerStatus.NEARST_UNVISITED_SEARCH
-                searching = True
+            # Если объект найден, уже вышли ранее, иначе продолжаем
+            self.state_ = PlannerStatus.NEARST_UNVISITED_SEARCH
+            searching = True
+
 
         elif self.state_ == PlannerStatus.NEARST_UNVISITED_SEARCH:
 
@@ -170,6 +171,11 @@ class CoveragePlanner():
 
         # Fill the initial coord in the iteration list
         trajectory = [[v, x, y, o, None, None, self.state_]]
+        # Если объект найден сразу на стартовой позиции — завершить
+        if self.map_grid[x][y] == 3:
+            self.printd("coverage_search", "Object FOUND at START!", 1)
+            trajectory[-1][6] = PlannerStatus.FOUND
+            return [True, trajectory, closed, 0, 0]
 
         complete_coverage = False
         resign = False
@@ -199,7 +205,7 @@ class CoveragePlanner():
                     # Check if it is out of the map boundaries
                     if x2 >= 0 and x2 < len(self.map_grid) and y2 >= 0 and y2 < len(self.map_grid[0]):
                         # Check if this position was already visited or if it is a visitable position on the map
-                        if closed[x2][y2] == 0 and self.map_grid[x2][y2] == 0:
+                        if closed[x2][y2] in [0, 3] and self.map_grid[x2][y2] in [0, 3]:
                             # Compose the projected: actual accumulated cost + action cost + heuristic cost at given position
                             v2 = v + self.action_cost[a] + heuristic[x2][y2]
                             possible_next_coords.append(
@@ -215,12 +221,17 @@ class CoveragePlanner():
                 else:
                     # rank by total_cost
                     possible_next_coords.sort(key=lambda x: x[0])
-
                     # update the last trajectory next_action
                     trajectory[-1][5] = possible_next_coords[0][4]
 
                     # add the lowest cost possible_next_coords to the trajectory list
                     trajectory.append(possible_next_coords[0])
+                    # Если вошли на клетку с объектом (3) — завершить
+                    if self.map_grid[possible_next_coords[0][1]][possible_next_coords[0][2]] == 3:
+                        self.printd("coverage_search", "Object FOUND!", 1)
+                        complete_coverage = True
+                        trajectory[-1][6] = PlannerStatus.FOUND
+                        break
 
                     # mark the chosen possible_next_coords position as visited
                     closed[possible_next_coords[0][1]
@@ -317,7 +328,7 @@ class CoveragePlanner():
                         # Check if it is out of the map boundaries
                         if x_next >= 0 and x_next < len(self.map_grid) and y_next >= 0 and y_next < len(self.map_grid[0]):
                             # Check if this position was already visited or if it is a visitable position on the map
-                            if closed[x_next][y_next] == 0 and self.map_grid[x_next][y_next] == 0:
+                            if closed[x_next][y_next] in [0, 3] and self.map_grid[x_next][y_next] in [0, 3]:
                                 g2 = g + self.a_star_movement_cost[i]
                                 f = g2 + heuristic[x_next][y_next]
                                 open.append([f, g2, x_next, y_next])

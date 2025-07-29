@@ -108,8 +108,7 @@ def plot_map(target_map, trajectory, map_name="map", params_str=""):
 if __name__ == "__main__":
     # Create a list for dynamic compute the best coverage heuristic for each map
     maps = ["map1", "map2", "map3", "map4"]
-    cp_heuristics = [HeuristicType.VERTICAL,
-                    HeuristicType.HORIZONTAL, HeuristicType.CHEBYSHEV, HeuristicType.MANHATTAN]
+    cp_heuristics = [HeuristicType.MANHATTAN]
     orientations = [0, 1, 2, 3]
 
     for map_name in maps:
