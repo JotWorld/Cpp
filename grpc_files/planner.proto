@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package planner;
+
+import "google/protobuf/empty.proto";
+
+// Только карта на входе
+message MapRequest {
+  repeated Row rows = 1;
+}
+message Row {
+  repeated int32 cells = 1;
+}
+
+// Сервис отдаёт Empty
+service CoveragePlanner {
+  rpc Plan (MapRequest) returns (google.protobuf.Empty) {}
+}
