@@ -159,15 +159,20 @@ class CoveragePlanner():
                 self.state_ = PlannerStatus.NOT_FOUND
             else:
                 self.state_ = PlannerStatus.MOVE_TO_ANOTHER_ROOM
-            return
+
 
         elif self.state_ == PlannerStatus.MOVE_TO_ANOTHER_ROOM:
+            print("сбросили")
+            print("cone_R:", self.cone_R)
+            print("cone_height:", self.cone_height)
+            print("base_angle:", self.base_angle)
             # Пытаемся добраться до входа в другую комнату (5)
             if not self.go_to_nearest(5):
                 self.state_ = PlannerStatus.NOT_FOUND
             else:
                 self.state_ = PlannerStatus.COVERAGE_SEARCH
-            return
+                searching = True
+
 
         else:
             self.printd("compute_non_blocking",
@@ -467,32 +472,73 @@ class CoveragePlanner():
     # Return the Manhattan heuristic at given target point
     def go_to_nearest(self, target):
         start = self.current_pos
-        best_path = None
+        best_traj = None
         best_cost = float('inf')
-
-        # Просто нулевая эвристика — допустимо, если целей немного
-        heuristic = np.zeros_like(self.map_grid)
 
         for i in range(self.map_grid.shape[0]):
             for j in range(self.map_grid.shape[1]):
-                if self.map_grid[i][j] == target:
-                    result = self.a_star_to_goal(start, (i, j), heuristic)
-                    if result[0]:  # путь найден
-                        if result[3] < best_cost:  # минимальная стоимость
-                            best_path = result
-                            best_cost = result[3]
+                if self.map_grid[i][j] != target:
+                    continue
 
-        if best_path is not None:
-            self.append_trajectory(best_path[1], f"go_to_{target}")
+                # A* внутренняя логика
+                heuristic = np.zeros_like(self.map_grid)
+                closed = np.zeros_like(self.map_grid)
+                closed[start[0]][start[1]] = 6
+                open_list = [[0, 0, start[0], start[1]]]  # [f, g, x, y]
+                orientation = np.full(self.map_grid.shape, -1)
+
+                found = False
+                while open_list and not found:
+                    open_list.sort(key=lambda x: x[0])
+                    f, g, x, y = open_list.pop(0)
+
+                    if (x, y) == (i, j):  # цель достигнута
+                        found = True
+                        break
+
+                    for k, (dx, dy) in enumerate(self.movement):
+                        x2, y2 = x + dx, y + dy
+                        if 0 <= x2 < self.map_grid.shape[0] and 0 <= y2 < self.map_grid.shape[1]:
+                            if closed[x2][y2] == 0 and self.map_grid[x2][y2] != 1:
+                                g2 = g + self.a_star_movement_cost[k]
+                                f2 = g2 + heuristic[x2][y2]
+                                open_list.append([f2, g2, x2, y2])
+                                closed[x2][y2] = 1
+                                orientation[x2][y2] = k
+
+                if not found:
+                    continue
+
+                # Построение траектории (обратным ходом)
+                traj = [[0, i, j, orientation[i][j], None, None, self.state_]]
+                x, y = i, j
+                while (x, y) != tuple(start[:2]):
+                    k = orientation[x][y]
+                    x0 = x - self.movement[k][0]
+                    y0 = y - self.movement[k][1]
+                    o0 = orientation[x0][y0] if orientation[x0][y0] >= 0 else start[2]
+                    a = (traj[-1][3] - o0 + 1) % len(self.action)
+                    traj[-1][4] = a
+                    traj.append([0, x0, y0, o0, None, a, self.state_])
+                    x, y = x0, y0
+
+                traj.reverse()
+                cost = self.calculate_trajectory_cost(traj)
+
+                if cost < best_cost:
+                    best_cost = cost
+                    best_traj = traj
+
+        if best_traj is not None:
+            self.append_trajectory(best_traj, f"go_to_{target}")
             self.current_pos = [
-                best_path[1][-1][1],  # x
-                best_path[1][-1][2],  # y
-                best_path[1][-1][3]  # orientation
+                best_traj[-1][1],  # x
+                best_traj[-1][2],  # y
+                best_traj[-1][3]  # orientation
             ]
             return True
         else:
             return False
-
 
     def get_cone_cells(self, x, y, o):
 
