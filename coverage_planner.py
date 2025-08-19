@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import copy
 from enum import Enum, IntEnum, auto
@@ -7,9 +9,11 @@ class PlannerStatus(Enum):
     STANDBY = auto()
     COVERAGE_SEARCH = auto()
     NEARST_UNVISITED_SEARCH = auto()
+    MOVE_TO_OBJECT = auto()
     FOUND = auto()
     NOT_FOUND = auto()
-
+    MOVE_TO_EXIT = auto()
+    MOVE_TO_ANOTHER_ROOM = auto()
 
 class HeuristicType(Enum):
     MANHATTAN = auto()
@@ -20,7 +24,7 @@ class HeuristicType(Enum):
 
 class CoveragePlanner():
 
-    def __init__(self, map_open):
+    def __init__(self, map_open, cone_height=2, base_angle=math.pi/6):
         self.map_grid = map_open
 
         # Possible movements in x and y axis
@@ -39,10 +43,16 @@ class CoveragePlanner():
 
         # A star movement cost
         self.a_star_movement_cost = [1, 1, 1, 1]
+        self.cone_height = cone_height
+        self.base_angle = base_angle
 
+        self.cone_alpha = math.pi/2 - base_angle
+        #r = h * tan(α) = h / tan(β)
+        self.cone_R = int(round(cone_height / math.tan(base_angle)))
+        self.cone_R_debug = (cone_height / math.tan(base_angle))
         # currente position [x, y, orientation (default = 0)]
         self.current_pos = self.get_start_position()
-
+        self.detected_goal = None
         # Trajectory list of points
         self.current_trajectory = []
         self.current_trajectory_annotations = []
@@ -66,6 +76,8 @@ class CoveragePlanner():
 
     def compute(self):
         self.printd("compute", "{}".format(self.state_.name), 1)
+        print(self.cone_R)
+        print(self.cone_R_debug)
         while self.compute_non_blocking():
             pass
         return self.state_
@@ -85,6 +97,10 @@ class CoveragePlanner():
                 self.current_pos, self.cp_heuristic)
             res = self.coverage_search(self.current_pos, heuristic)
 
+            if res[1] == []:
+                self.coverage_grid = res[2]
+                self.state_ = PlannerStatus.MOVE_TO_OBJECT
+                return True
             # Update the current position to the final search position
             self.current_pos = [res[1][-1][1], res[1][-1][2], res[1][-1][3]]
 
@@ -97,7 +113,6 @@ class CoveragePlanner():
             self.coverage_grid = res[2]
 
             # Check if path was successfully found. If not, try to find the closest unvisited position
-            # Если объект найден, уже вышли ранее, иначе продолжаем
             self.state_ = PlannerStatus.NEARST_UNVISITED_SEARCH
             searching = True
 
@@ -124,9 +139,35 @@ class CoveragePlanner():
 
             # If no path was found, just finish searching
             else:
-                self.state_ = PlannerStatus.NOT_FOUND
+                self.state_ = PlannerStatus.MOVE_TO_EXIT
                 if len(self.current_trajectory) > 0:
-                    self.current_trajectory[-1][6] = PlannerStatus.NOT_FOUND
+                    self.current_trajectory[-1][6] = PlannerStatus.MOVE_TO_EXIT
+        elif self.state_ == PlannerStatus.MOVE_TO_OBJECT:
+
+            goal = self.detected_goal
+            heuristic = self.create_heuristic(goal, self.a_star_heuristic)
+            found, segment, _, cost, steps = self.a_star_to_goal(self.current_pos, goal, heuristic)
+            if found:
+                self.append_trajectory(segment, "A*-to-OBJ")
+                self.state_ = PlannerStatus.FOUND
+            else:
+                self.state_ = PlannerStatus.NOT_FOUND
+            return False
+        elif self.state_ == PlannerStatus.MOVE_TO_EXIT:
+            # Пытаемся добраться до ближайшей клетки с отметкой выхода (4)
+            if not self.go_to_nearest(4):
+                self.state_ = PlannerStatus.NOT_FOUND
+            else:
+                self.state_ = PlannerStatus.MOVE_TO_ANOTHER_ROOM
+            return
+
+        elif self.state_ == PlannerStatus.MOVE_TO_ANOTHER_ROOM:
+            # Пытаемся добраться до входа в другую комнату (5)
+            if not self.go_to_nearest(5):
+                self.state_ = PlannerStatus.NOT_FOUND
+            else:
+                self.state_ = PlannerStatus.COVERAGE_SEARCH
+            return
 
         else:
             self.printd("compute_non_blocking",
@@ -140,7 +181,7 @@ class CoveragePlanner():
         # Set current position to the given map start position
         self.current_pos = self.get_start_position(
             orientation=initial_orientation)
-
+        self.detected_goal = None
         self.coverage_grid = np.copy(self.map_grid)
         self.current_trajectory = []
         self.current_trajectory_annotations = []
@@ -155,120 +196,91 @@ class CoveragePlanner():
             self.current_pos), debug_level=1)
 
     def coverage_search(self, initial_pos, heuristic):
-        # Create a reference grid for visited coords
+
         closed = np.copy(self.coverage_grid)
-        closed[initial_pos[0]][initial_pos[1]] = 1
+        x, y, o = initial_pos
+        closed[x][y] = 6
 
-        if self.debug_level > 1:
-            self.printd("coverage_search",
-                        "initial closed grid:", 2)
-            print(closed)
 
-        x = initial_pos[0]
-        y = initial_pos[1]
-        o = initial_pos[2]
-        v = 0
-
-        # Fill the initial coord in the iteration list
-        trajectory = [[v, x, y, o, None, None, self.state_]]
-        # Если объект найден сразу на стартовой позиции — завершить
         if self.map_grid[x][y] == 3:
-            self.printd("coverage_search", "Object FOUND at START!", 1)
-            trajectory[-1][6] = PlannerStatus.FOUND
-            return [True, trajectory, closed, 0, 0]
+            return [True, [[0, x, y, o, None, None, PlannerStatus.COVERAGE_SEARCH]], closed, 0, 0]
 
+
+        trajectory = [[0, x, y, o, None, None, PlannerStatus.COVERAGE_SEARCH]]
         complete_coverage = False
         resign = False
 
         while not complete_coverage and not resign:
 
+            cone_cells = self.get_cone_cells(x, y, o)
+
+
+            targets = [(i, j) for i, j in cone_cells if self.map_grid[i][j] == 3]
+            if targets:
+                self.detected_goal = min(targets, key=lambda pt: abs(pt[0] - x) + abs(pt[1] - y))
+                return [True, [], closed, 0, 0]
+
+            for i, j in cone_cells:
+                closed[i][j] = 6
+
+            if not targets:
+                found2, seg2, _, cost2, steps2 = self.a_star_search_closest_unvisited(
+                    [x, y, o],
+                    self.create_heuristic([x, y], self.a_star_heuristic)
+                )
+                if found2 and len(seg2) > 0:
+                    return [True, seg2, closed, cost2, steps2]
+
+
             if self.check_full_coverage(self.map_grid, closed):
-                self.printd("coverage_search", "Complete coverage", 2)
                 complete_coverage = True
+                break
 
-            else:
-                # Get the last visited coord info
-                v = trajectory[-1][0]
-                x = trajectory[-1][1]
-                y = trajectory[-1][2]
-                o = trajectory[-1][3]
+            v_prev, x_prev, y_prev, o_prev, _, _, _ = trajectory[-1]
+            possible_next = []
+            for action_idx, turn in enumerate(self.action):
+                o2 = (o_prev + turn) % len(self.movement)
+                dx, dy = self.movement[o2]
+                x2, y2 = x_prev + dx, y_prev + dy
+                if 0 <= x2 < self.map_grid.shape[0] and 0 <= y2 < self.map_grid.shape[1]:
+                    if closed[x2][y2] in [0, 3] and self.map_grid[x2][y2] != 1:
+                        cost2 = v_prev + self.action_cost[action_idx] + heuristic[x2][y2]
+                        possible_next.append([cost2, x2, y2, o2, action_idx])
 
-                # [accumulated_cost, x_pos, y_pos, orientation, action_performed_to_get_here, next_action]
-                possible_next_coords = []
+            if not possible_next:
+                resign = True
+                break
 
-                # calculate the possible next coords
-                for a in range(len(self.action)):
-                    o2 = (self.action[a]+o) % len(self.movement)
-                    x2 = x + self.movement[o2][0]
-                    y2 = y + self.movement[o2][1]
 
-                    # Check if it is out of the map boundaries
-                    if x2 >= 0 and x2 < len(self.map_grid) and y2 >= 0 and y2 < len(self.map_grid[0]):
-                        # Check if this position was already visited or if it is a visitable position on the map
-                        if closed[x2][y2] in [0, 3] and self.map_grid[x2][y2] in [0, 3]:
-                            # Compose the projected: actual accumulated cost + action cost + heuristic cost at given position
-                            v2 = v + self.action_cost[a] + heuristic[x2][y2]
-                            possible_next_coords.append(
-                                [v2, x2, y2, o2, a, None, self.state_])
+            possible_next.sort(key=lambda t: t[0])
+            v2, x2, y2, o2, a2 = possible_next[0]
+            trajectory[-1][5] = a2
+            trajectory.append([v2, x2, y2, o2, None, None, PlannerStatus.COVERAGE_SEARCH])
+            closed[x2][y2] = 6
 
-                # If there isn any possible next position, stop searching
-                if len(possible_next_coords) == 0:
-                    resign = True
-                    self.printd("coverage_search",
-                                "Could not find a next unvisited coord", 2)
 
-                # otherwise update the trajectory list wiht the next position with the lowest possible cost
-                else:
-                    # rank by total_cost
-                    possible_next_coords.sort(key=lambda x: x[0])
-                    # update the last trajectory next_action
-                    trajectory[-1][5] = possible_next_coords[0][4]
+            if self.map_grid[x2][y2] == 3:
+                trajectory[-1][6] = PlannerStatus.FOUND
 
-                    # add the lowest cost possible_next_coords to the trajectory list
-                    trajectory.append(possible_next_coords[0])
-                    # Если вошли на клетку с объектом (3) — завершить
-                    if self.map_grid[possible_next_coords[0][1]][possible_next_coords[0][2]] == 3:
-                        self.printd("coverage_search", "Object FOUND!", 1)
-                        complete_coverage = True
-                        trajectory[-1][6] = PlannerStatus.FOUND
-                        break
+                return [True,
+                        trajectory,
+                        closed,
+                        self.calculate_trajectory_cost(trajectory),
+                        len(trajectory) - 1]
 
-                    # mark the chosen possible_next_coords position as visited
-                    closed[possible_next_coords[0][1]
-                           ][possible_next_coords[0][2]] = 1
+            x, y, o = x2, y2, o2
 
-        if self.debug_level > 1:
-            self.printd("coverage_search", "Heuristic: ", 2)
-            print(heuristic)
-
-            self.printd("coverage_search", "Closed: ", 2)
-            print(closed)
-
-            self.printd("coverage_search", "Policy: ", 2)
-            self.print_policy_map(trajectory, [])
-
-            self.printd("coverage_search", "Trajectory: ", 2)
-            self.print_trajectory(trajectory)
 
         total_cost = self.calculate_trajectory_cost(trajectory)
-        total_steps = len(trajectory)-1
-
-        self.printd("coverage_search", "found: {}, total_steps: {}, total_cost: {}".format(
-            not resign, total_steps, total_cost), 1)
-
-        # Pack the standard response
-        # trajectory:   [value , x, y, orientation, action_performed_to_get_here, next_action, current_state_]
-        # res:          [Success?, trajectory, final_coverage_grid,total_cost_actions,total_steps]
-        res = [not resign, trajectory, closed, total_cost, total_steps]
-
-        return res
+        total_steps = len(trajectory) - 1
+        return [not resign, trajectory, closed, total_cost, total_steps]
 
     # Find the shortest path between init and goal coords based on the A* Search algorithm
     def a_star_search_closest_unvisited(self, initial_pos, heuristic):
 
         # Create a reference grid for visited positions
         closed = np.zeros_like(self.map_grid)
-        closed[initial_pos[0]][initial_pos[1]] = 1
+        closed[initial_pos[0]][initial_pos[1]] = 6
 
         if self.debug_level > 1:
             self.printd("a_star_search_closest_unvisited",
@@ -328,11 +340,11 @@ class CoveragePlanner():
                         # Check if it is out of the map boundaries
                         if x_next >= 0 and x_next < len(self.map_grid) and y_next >= 0 and y_next < len(self.map_grid[0]):
                             # Check if this position was already visited or if it is a visitable position on the map
-                            if closed[x_next][y_next] in [0, 3] and self.map_grid[x_next][y_next] in [0, 3]:
+                            if closed[x_next][y_next] in [0, 3] and self.map_grid[x_next][y_next] != 1:
                                 g2 = g + self.a_star_movement_cost[i]
                                 f = g2 + heuristic[x_next][y_next]
                                 open.append([f, g2, x_next, y_next])
-                                closed[x_next][y_next] = 1
+                                closed[x_next][y_next] = 6
                                 orientation[x_next][y_next] = i
 
         # initialize the trajectory
@@ -350,7 +362,7 @@ class CoveragePlanner():
             orientation[initial_pos[0]][initial_pos[1]] = initial_pos[2]
 
             # Go backwards from the unvisited position founded to this search inital position
-            # the 0 postfix means that this variable referes to the predecessor position, as 
+            # the 0 postfix means that this variable referes to the predecessor position, as
             # this process below starts from the final position to the start position of the A*
             while (x != initial_pos[0] or y != initial_pos[1]):
                 # Calculate the path predecessor position
@@ -401,11 +413,110 @@ class CoveragePlanner():
         res = [found, trajectory, None, total_cost, total_steps]
         return res
 
+    def a_star_to_goal(self, initial_pos, goal, heuristic):
+        closed = np.zeros_like(self.map_grid)
+        closed[initial_pos[0]][initial_pos[1]] = 6
+        open_list = [[heuristic[initial_pos[0]][initial_pos[1]], 0, *initial_pos[:2]]]
+        orientation = np.full(self.map_grid.shape, -1)
+
+        found = False
+        while open_list and not found:
+            open_list.sort(key=lambda x: x[0])
+            f, g, x, y = open_list.pop(0)
+
+            if (x, y) == tuple(goal):
+                found = True
+                break
+
+            for i, (dx, dy) in enumerate(self.movement):
+                x2, y2 = x + dx, y + dy
+                if 0 <= x2 < self.map_grid.shape[0] and 0 <= y2 < self.map_grid.shape[1]:
+                    if closed[x2][y2] == 0 and self.map_grid[x2][y2] != 1:
+                        g2 = g + self.a_star_movement_cost[i]
+                        f2 = g2 + heuristic[x2][y2]
+                        open_list.append([f2, g2, x2, y2])
+                        closed[x2][y2] = 1
+                        orientation[x2][y2] = i
+
+        if not found:
+            return [False, [], None, 0, 0]
+
+        traj = [[0, goal[0], goal[1], orientation[goal[0]][goal[1]], None, None, self.state_]]
+        x, y = goal
+        while (x, y) != tuple(initial_pos[:2]):
+            i = orientation[x][y]
+            x0, y0 = x - self.movement[i][0], y - self.movement[i][1]
+            o0 = orientation[x0][y0] if orientation[x0][y0] >= 0 else initial_pos[2]
+            a = (traj[-1][3] - o0 + 1) % len(self.action)
+            traj[-1][4] = a
+            traj.append([0, x0, y0, o0, None, a, self.state_])
+            x, y = x0, y0
+
+        traj.reverse()
+        cost = self.calculate_trajectory_cost(traj)
+        return [True, traj, None, cost, len(traj) - 1]
+
     # Merge the two given grids and return True if all visitable positions were visited
     def check_full_coverage(self, grid, closed):
-        return np.all(np.copy(grid)+np.copy(closed))
+        for x in range(grid.shape[0]):
+            for y in range(grid.shape[1]):
+                if grid[x][y] == 0 and closed[x][y] != 6:
+                    return False
+        return True
 
     # Return the Manhattan heuristic at given target point
+    def go_to_nearest(self, target):
+        start = self.current_pos
+        best_path = None
+        best_cost = float('inf')
+
+        # Просто нулевая эвристика — допустимо, если целей немного
+        heuristic = np.zeros_like(self.map_grid)
+
+        for i in range(self.map_grid.shape[0]):
+            for j in range(self.map_grid.shape[1]):
+                if self.map_grid[i][j] == target:
+                    result = self.a_star_to_goal(start, (i, j), heuristic)
+                    if result[0]:  # путь найден
+                        if result[3] < best_cost:  # минимальная стоимость
+                            best_path = result
+                            best_cost = result[3]
+
+        if best_path is not None:
+            self.append_trajectory(best_path[1], f"go_to_{target}")
+            self.current_pos = [
+                best_path[1][-1][1],  # x
+                best_path[1][-1][2],  # y
+                best_path[1][-1][3]  # orientation
+            ]
+            return True
+        else:
+            return False
+
+
+    def get_cone_cells(self, x, y, o):
+
+        cells = []
+        theta = o * (math.pi / 2)
+        n, m = len(self.map_grid), len(self.map_grid[0])
+
+        for dx in range(-self.cone_R, self.cone_R + 1):
+            for dy in range(-self.cone_R, self.cone_R + 1):
+                x2, y2 = x + dx, y + dy
+
+                if dx * dx + dy * dy > self.cone_R ** 2:
+                    continue
+
+                if not (0 <= x2 < n and 0 <= y2 < m):
+                    continue
+
+                phi = math.atan2(dy, dx)
+                delta = (phi - theta + math.pi) % (2 * math.pi) - math.pi
+                if abs(delta) > self.cone_alpha:
+                    continue
+
+                cells.append((x2, y2))
+        return cells
     def create_manhattan_heuristic(self, target_point):
         heuristic = np.zeros_like(self.map_grid)
         for x in range(len(heuristic)):

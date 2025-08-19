@@ -17,101 +17,112 @@ def load_map(map_name):
 
 # Plot the results using matplotlib
 def plot_map(target_map, trajectory, map_name="map", params_str=""):
-    # References from CoveragePlanner to convert actions to oriented movements
-    movement = [[-1,  0],  # up
-                [0, -1],    # left
-                [1,  0],    # down
-                [0,  1]]    # right
+    movement = [[-1, 0], [0, -1], [1, 0], [0, 1]]
     action = [-1, 0, 1, 2]
 
-    # Create a figure
     fig, ax = plt.subplots()
 
-    # Define the colors
     start_position_color = 'gold'
     start_orientation_color = 'deeppink'
-    status_color_ref = {PlannerStatus.STANDBY: 'black',
-                        PlannerStatus.COVERAGE_SEARCH: 'royalblue',
-                        PlannerStatus.NEARST_UNVISITED_SEARCH: 'darkturquoise',
-                        PlannerStatus.FOUND: 'mediumseagreen',
-                        PlannerStatus.NOT_FOUND: 'red'}
-    cmap = mpl.colors.ListedColormap(
-        ['w', 'k', start_position_color, status_color_ref[PlannerStatus.FOUND], status_color_ref[PlannerStatus.NOT_FOUND]])
-    norm = mpl.colors.BoundaryNorm([0, 1, 2, 3, 4, 5], cmap.N)
 
-    # Define conversions from status to cmap references idx.
-    status_to_cmap_pos = {PlannerStatus.FOUND: 3,
-                          PlannerStatus.NOT_FOUND: 4}
+    status_color_ref = {
+        PlannerStatus.STANDBY: 'black',
+        PlannerStatus.COVERAGE_SEARCH: 'royalblue',
+        PlannerStatus.NEARST_UNVISITED_SEARCH: 'darkturquoise',
+        PlannerStatus.MOVE_TO_OBJECT: 'orange',
+        PlannerStatus.MOVE_TO_EXIT: 'orchid',
+        PlannerStatus.MOVE_TO_ANOTHER_ROOM: 'darkorange',
+        PlannerStatus.FOUND: 'mediumseagreen',
+        PlannerStatus.NOT_FOUND: 'red'
+    }
 
-    # Copy the original map to avoid changes on it
+    # Обновлённая цветовая карта (добавлены индексы 6 и 7)
+    cmap = mpl.colors.ListedColormap([
+        'w',  # 0 — свободно
+        'k',  # 1 — препятствие
+        start_position_color,                             # 2 — старт
+        status_color_ref[PlannerStatus.MOVE_TO_OBJECT],   # 3
+        status_color_ref[PlannerStatus.FOUND],            # 4
+        status_color_ref[PlannerStatus.NOT_FOUND],        # 5
+        status_color_ref[PlannerStatus.MOVE_TO_EXIT],     # 6
+        status_color_ref[PlannerStatus.MOVE_TO_ANOTHER_ROOM]  # 7
+    ])
+    norm = mpl.colors.BoundaryNorm(range(9), cmap.N)
+
+    status_to_cmap_pos = {
+        PlannerStatus.MOVE_TO_OBJECT: 3,
+        PlannerStatus.FOUND: 4,
+        PlannerStatus.NOT_FOUND: 5,
+        PlannerStatus.MOVE_TO_EXIT: 6,
+        PlannerStatus.MOVE_TO_ANOTHER_ROOM: 7
+    }
+
     target_map_ref = np.copy(target_map)
+    final_status = trajectory[-1][6]
+    if final_status in status_to_cmap_pos:
+        target_map_ref[trajectory[-1][1]][trajectory[-1][2]] = status_to_cmap_pos[final_status]
 
-    # Add to the map a reference of the last visited position, which will reflect its color on the map
-    target_map_ref[
-        trajectory[-1][1]][trajectory[-1][2]] = status_to_cmap_pos[trajectory[-1][6]]
-
-    # plot the colored map
     ax.imshow(target_map_ref, interpolation='none', cmap=cmap, norm=norm)
 
-    # Plot an arrow on each action of the trajectory
     for i in range(len(trajectory)-1):
-
         x = trajectory[i][2]
         y = trajectory[i][1]
-
-        # Add the action value to the current orientation will result in the movement index
-        mov_idx = (trajectory[i][3]+action[trajectory[i][5]]) % len(movement)
+        mov_idx = (trajectory[i][3] + action[trajectory[i][5]]) % len(movement)
         mov = movement[mov_idx]
+        arrow_color = status_color_ref.get(trajectory[i][6], 'gray')
 
-        # Get the correspondent status color from the reference list
-        arrow_color = status_color_ref[trajectory[i][6]]
-
-        # Just to improve visualization, translate A* arrows slight to right/down
         if trajectory[i][6] == PlannerStatus.NEARST_UNVISITED_SEARCH:
-            # Check if movement is vertical or horizontal
             if mov_idx % 2:
                 y -= 0.25
             else:
                 x += 0.25
 
-        # Add the arrow point from the current position to the next position
         ax.arrow(x, y, mov[1], mov[0], width=0.1,
                  color=arrow_color, length_includes_head=True)
 
-    # Plot the inital orientation
-    init_direction = np.array(movement[trajectory[0][3]])/2
-    ax.arrow(trajectory[0][2]-init_direction[1]/2, trajectory[0][1]-init_direction[0]/2, init_direction[1], init_direction[0], width=0.1,
-             color=start_orientation_color, length_includes_head=True, head_length=0.2)
+    init_direction = np.array(movement[trajectory[0][3]]) / 2
+    ax.arrow(trajectory[0][2] - init_direction[1] / 2,
+             trajectory[0][1] - init_direction[0] / 2,
+             init_direction[1], init_direction[0],
+             width=0.1, color=start_orientation_color,
+             length_includes_head=True, head_length=0.2)
 
-    # Add legend
-    legend_elements = [Line2D([0], [0], color=status_color_ref[PlannerStatus.COVERAGE_SEARCH], lw=1, marker='>',
-                              markerfacecolor=status_color_ref[PlannerStatus.COVERAGE_SEARCH], label='Coverage Search'),
-                       Line2D([0], [0], color=status_color_ref[PlannerStatus.NEARST_UNVISITED_SEARCH], lw=1, marker='>',
-                              markerfacecolor=status_color_ref[PlannerStatus.NEARST_UNVISITED_SEARCH], label='A*u Search'),
-                       Line2D([0], [0], color='w', lw=1, marker='>',
-                              markerfacecolor=start_orientation_color, label='Start Orientation'),
-                       Line2D([0], [0], marker='s', color='w', label='Start Pos',
-                              markerfacecolor=start_position_color, markersize=15),
-                       Line2D([0], [0], marker='s', color='w', label='End Pos',
-                              markerfacecolor=status_color_ref[trajectory[-1][6]], markersize=15),
-                       Line2D([0], [0], marker='s', color='w',
-                              label='Obstacle', markerfacecolor='k', markersize=15),
-                       ]
-    ax.legend(handles=legend_elements, bbox_to_anchor=(
-        1.025, 1.0), loc='upper left')
-    plt.title("Coverage Path Planning - {}\n{}".format(map_name, params_str))
+    # Легенда
+    legend_elements = [
+        Line2D([0], [0], color=status_color_ref[PlannerStatus.COVERAGE_SEARCH], lw=1, marker='>',
+               markerfacecolor=status_color_ref[PlannerStatus.COVERAGE_SEARCH], label='Coverage Search'),
+        Line2D([0], [0], color=status_color_ref[PlannerStatus.NEARST_UNVISITED_SEARCH], lw=1, marker='>',
+               markerfacecolor=status_color_ref[PlannerStatus.NEARST_UNVISITED_SEARCH], label='A* Search'),
+        Line2D([0], [0], color=status_color_ref[PlannerStatus.MOVE_TO_EXIT], lw=1, marker='>',
+               markerfacecolor=status_color_ref[PlannerStatus.MOVE_TO_EXIT], label='Move to Exit'),
+        Line2D([0], [0], color=status_color_ref[PlannerStatus.MOVE_TO_ANOTHER_ROOM], lw=1, marker='>',
+               markerfacecolor=status_color_ref[PlannerStatus.MOVE_TO_ANOTHER_ROOM], label='Move to Another Room'),
+        Line2D([0], [0], color='w', lw=1, marker='>',
+               markerfacecolor=start_orientation_color, label='Start Orientation'),
+        Line2D([0], [0], marker='s', color='w', label='Start Pos',
+               markerfacecolor=start_position_color, markersize=15),
+        Line2D([0], [0], marker='s', color='w', label='End Pos',
+               markerfacecolor=status_color_ref.get(final_status, 'gray'), markersize=15),
+        Line2D([0], [0], marker='s', color='w', label='Obstacle',
+               markerfacecolor='k', markersize=15),
+    ]
+
+    ax.legend(handles=legend_elements, bbox_to_anchor=(1.025, 1.0), loc='upper left')
+    plt.title(f"Coverage Path Planning - {map_name}\n{params_str}")
     plt.tight_layout()
     plt.show()
-    fig.savefig("output_images/{}.png".format(map_name), bbox_inches='tight')
+    fig.savefig(f"output_images/{map_name}.png", bbox_inches='tight')
+
 
 
 if __name__ == "__main__":
     # Create a list for dynamic compute the best coverage heuristic for each map
-    maps = ["map1", "map2", "map3", "map4"]
+    maps = ["map1", "map2", "map3", "map4", "map5"]
+    maps1 = ["map5"]
     cp_heuristics = [HeuristicType.MANHATTAN]
     orientations = [0, 1, 2, 3]
 
-    for map_name in maps:
+    for map_name in maps1:
         compare_tb = []
 
         target_map = load_map(map_name)
