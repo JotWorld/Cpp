@@ -1,3 +1,12 @@
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+QyNTUxOQAAACBLkbfD3TojjJ3bs57YkECW7BUgTgGGwNLO+RkbDL7QtwAAAJi0eYhstHmI
+bAAAAAtzc2gtZWQyNTUxOQAAACBLkbfD3TojjJ3bs57YkECW7BUgTgGGwNLO+RkbDL7Qtw
+AAAEB6awNZUsYUwHldLhCcrhvB0zuU02MkTWyNbRFIwdNwYkuRt8PdOiOMnduzntiQQJbs
+FSBOAYbA0s75GRsMvtC3AAAAFWxld2Vua2EyMDA0QGdtYWlsLmNvbQ==
+
+
+
+
 # coverage-path-planning
 
 A coverage path planning algorithm that combines multiple search algorithms to find a full coverage trajectory with the lowest cost.
